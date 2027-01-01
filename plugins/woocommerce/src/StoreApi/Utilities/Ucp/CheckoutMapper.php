@@ -22,7 +22,7 @@ class CheckoutMapper {
 	 *
 	 * @param array                $cart Store API cart response, as nested arrays.
 	 * @param string               $checkout_id Checkout identifier.
-	 * @param array<string, mixed> $state Stored `status` and `continue_url`, the `order_id` of an order handed off for payment, and the `order` once paid.
+	 * @param array<string, mixed> $state Stored `status` and `continue_url`, the `order_id` of an order handed off for payment, `needs_account` when the cart was handed off because it requires an account, and the `order` once paid.
 	 * @param array<string, mixed> $context Optional `messages` and `discount_codes`, as {@see CartMapper::build_cart()} takes them, and the `buyer_fields` to return.
 	 * @return array
 	 */
@@ -33,7 +33,7 @@ class CheckoutMapper {
 		$missing  = $placed ? array() : $this->missing_requirements( $cart );
 		$messages = array_merge( $payload['messages'] ?? array(), $missing );
 
-		// A checkout carries a `continue_url` only at escalation: the payment page, or the cart's own when nothing is to pay.
+		// A checkout carries a `continue_url` only at escalation: the payment page, or the cart's own when nothing is to pay or an account is required.
 		unset( $payload['continue_url'] );
 
 		if ( '' === $status ) {
@@ -49,14 +49,20 @@ class CheckoutMapper {
 		}
 
 		if ( self::STATUS_REQUIRES_ESCALATION === $status && ! empty( $state['continue_url'] ) ) {
+			// Without an order the hand-off is the cart alone: the store checkout asks the buyer's details again.
+			if ( ! empty( $state['order_id'] ) ) {
+				$content = __( 'Payment must be completed by the buyer at continue_url.', 'woocommerce' );
+			} elseif ( ! empty( $state['needs_account'] ) ) {
+				$content = __( 'This cart requires a customer account, so the buyer must place the order on the store, starting from the cart at continue_url.', 'woocommerce' );
+			} else {
+				$content = __( 'There is nothing to pay, so the buyer must place the order on the store, starting from the cart at continue_url.', 'woocommerce' );
+			}
+
 			$payload['continue_url'] = (string) $state['continue_url'];
 			$messages[]              = array(
 				'type'         => 'error',
 				'code'         => 'ESCALATION_REQUIRED',
-				// Without an order the hand-off is the cart alone: the store checkout asks the buyer's details again.
-				'content'      => empty( $state['order_id'] )
-					? __( 'There is nothing to pay, so the buyer must place the order on the store, starting from the cart at continue_url.', 'woocommerce' )
-					: __( 'Payment must be completed by the buyer at continue_url.', 'woocommerce' ),
+				'content'      => $content,
 				'severity'     => 'requires_buyer_review',
 				'path'         => '$',
 				'content_type' => 'plain',

@@ -1102,12 +1102,101 @@ class UcpCheckout extends ControllerTestCase {
 		$this->assertStringStartsWith( add_query_arg( 'session', '', wc_get_cart_url() ), $data['continue_url'] );
 		$this->assertStringNotContainsString( $created['id'], $data['continue_url'] );
 		$this->assertStringNotContainsString( 'Payment must be completed', implode( ' ', array_column( $data['messages'], 'content' ) ) );
+		$this->assertContains( 'There is nothing to pay, so the buyer must place the order on the store, starting from the cart at continue_url.', array_column( $data['messages'], 'content' ) );
 		$this->assertEmpty( WC()->session->get( 'store_api_draft_order' ) );
 
 		$this->simulate_new_request( $created['id'] );
 		$read_back = $this->request( 'GET', '/checkout-sessions/' . $created['id'] )->get_data();
 		$this->assertSame( 'requires_escalation', $read_back['status'] );
 		$this->assertSame( $data['continue_url'], $read_back['continue_url'] );
+	}
+
+	/**
+	 * @testdox Complete hands a cart that requires an account to the store, makes no order, and leaves other carts alone.
+	 */
+	public function test_complete_hands_a_cart_that_requires_an_account_to_the_store(): void {
+		$members_only = self::$product_ids[0];
+		$other        = \WC_Helper_Product::create_simple_product();
+
+		add_filter(
+			'woocommerce_checkout_registration_required',
+			static function ( $required ) use ( $members_only ) {
+				return $required || in_array( $members_only, array_column( WC()->cart ? WC()->cart->get_cart() : array(), 'product_id' ), true );
+			}
+		);
+
+		$created = $this->create_ready_checkout();
+		$this->assertSame( 'ready_for_complete', $created['status'] );
+
+		$orders_before = wc_get_orders( array( 'return' => 'ids' ) );
+		$data          = $this->request( 'POST', '/checkout-sessions/' . $created['id'] . '/complete' )->get_data();
+
+		$this->assertSame( 'requires_escalation', $data['status'] );
+		$this->assertStringStartsWith( add_query_arg( 'session', '', wc_get_cart_url() ), $data['continue_url'] );
+		$this->assertContains( 'This cart requires a customer account, so the buyer must place the order on the store, starting from the cart at continue_url.', array_column( $data['messages'], 'content' ) );
+		$this->assertEmpty( WC()->session->get( 'store_api_draft_order' ) );
+		$this->assertSame( $orders_before, wc_get_orders( array( 'return' => 'ids' ) ), 'No guest order may be left behind.' );
+
+		$this->simulate_new_request( $created['id'] );
+		$read_back = $this->request( 'GET', '/checkout-sessions/' . $created['id'] )->get_data();
+		$this->assertSame( 'requires_escalation', $read_back['status'] );
+		$this->assertSame( $data['continue_url'], $read_back['continue_url'] );
+		$this->assertSame( $data['messages'], $read_back['messages'] );
+
+		$this->simulate_new_request();
+		$allowed = $this->create_ready_checkout(
+			array(
+				'item'     => array( 'id' => (string) $other->get_id() ),
+				'quantity' => 1,
+			)
+		);
+		$data    = $this->request( 'POST', '/checkout-sessions/' . $allowed['id'] . '/complete' )->get_data();
+		$order   = wc_get_order( (int) WC()->session->get( 'store_api_draft_order' ) );
+
+		$this->assertInstanceOf( \WC_Order::class, $order );
+		$this->assertSame( $order->get_checkout_payment_url(), $data['continue_url'], 'A cart that needs no account still gets its payment page.' );
+	}
+
+	/**
+	 * @testdox Complete names the account, not the price, when a free cart requires one.
+	 */
+	public function test_complete_names_the_account_for_a_free_cart_that_requires_one(): void {
+		$product = \WC_Helper_Product::create_simple_product(
+			true,
+			array(
+				'regular_price' => 0,
+				'price'         => 0,
+			)
+		);
+		$created = $this->create_ready_checkout(
+			array(
+				'item'     => array( 'id' => (string) $product->get_id() ),
+				'quantity' => 1,
+			)
+		);
+		add_filter( 'woocommerce_checkout_registration_required', '__return_true' );
+
+		$data = $this->request( 'POST', '/checkout-sessions/' . $created['id'] . '/complete' )->get_data();
+
+		$this->assertContains( 'This cart requires a customer account, so the buyer must place the order on the store, starting from the cart at continue_url.', array_column( $data['messages'], 'content' ) );
+	}
+
+	/**
+	 * @testdox Complete makes the order of an authenticated buyer when the cart requires an account.
+	 */
+	public function test_complete_makes_the_order_of_an_authenticated_buyer_when_an_account_is_required(): void {
+		$customer_id = self::factory()->user->create( array( 'role' => 'customer' ) );
+		wp_set_current_user( $customer_id );
+		$this->simulate_new_request( '', false );
+		$created = $this->create_ready_checkout();
+		add_filter( 'woocommerce_checkout_registration_required', '__return_true' );
+
+		$data  = $this->request( 'POST', '/checkout-sessions/' . $created['id'] . '/complete' )->get_data();
+		$order = wc_get_order( (int) WC()->session->get( 'store_api_draft_order' ) );
+
+		$this->assertInstanceOf( \WC_Order::class, $order );
+		$this->assertSame( $customer_id, $order->get_customer_id() );
+		$this->assertSame( $order->get_checkout_payment_url(), $data['continue_url'] );
 	}
 
 	/**

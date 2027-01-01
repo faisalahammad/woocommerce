@@ -84,6 +84,7 @@ class CheckoutSessionsComplete extends AbstractCheckoutRoute {
 	 * Stock is held for the order first, as the Store API checkout does, because the payment
 	 * page trusts a pending order's stock to be held and checks nothing itself.
 	 * A cart with nothing to pay makes no order, which the payment page would not take: `continue_url` is the cart's own, and the buyer places the order on the store.
+	 * So does a cart that requires an account, which an extension can decide per cart, unless the request is authenticated: the order would belong to no customer.
 	 * A checkout that is not ready yet is returned as it is, with messages naming what is missing.
 	 * So is one already handed off and unchanged since, with a warning: its order is not written to again.
 	 *
@@ -141,14 +142,17 @@ class CheckoutSessionsComplete extends AbstractCheckoutRoute {
 			return $this->already_handed_off_response( $checkout_id, $cart );
 		}
 
+		$needs_account = ! is_user_logged_in() && ! Utils::is_checkout_enabled();
+
 		// Below the return above, so the store is never handed a cart whose order is still payable.
-		if ( ! $this->cart_controller->get_cart_instance()->needs_payment() ) {
+		if ( $needs_account || ! $this->cart_controller->get_cart_instance()->needs_payment() ) {
 			$state = array_merge(
 				$state,
 				array(
-					'status'       => CheckoutMapper::STATUS_REQUIRES_ESCALATION,
-					'continue_url' => ( new CartMapper() )->continue_url( $checkout_id ),
-					'fingerprint'  => $fingerprint,
+					'status'        => CheckoutMapper::STATUS_REQUIRES_ESCALATION,
+					'continue_url'  => ( new CartMapper() )->continue_url( $checkout_id ),
+					'fingerprint'   => $fingerprint,
+					'needs_account' => $needs_account,
 				)
 			);
 			$this->save_checkout_state( $state );

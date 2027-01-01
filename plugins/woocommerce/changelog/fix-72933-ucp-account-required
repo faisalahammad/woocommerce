@@ -1,0 +1,4 @@
+Significance: patch
+Type: fix
+
+Send AI shopping buyers to the store when their cart requires an account, instead of creating a guest order.
